@@ -3,7 +3,7 @@ import * as path from 'path';
 import * as dotenv from 'dotenv';
 import * as fs from 'fs';
 import { scrapeClaudeUsage, scrapeBillingInfo, openLoginWindow, openPlatformLoginWindow, isAuthenticated } from './scraper';
-import { getUsageReport, getCostReport, getCreditBalance, ApiData } from './adminApi';
+import { getUsageReport, getCostReport, getCreditBalance, calculateTotalCost, getTokenTotals, ApiData } from './adminApi';
 
 // Disable default error dialogs in production
 if (app.isPackaged) {
@@ -255,29 +255,94 @@ function showWindow() {
   mainWindow.focus();
 }
 
+async function getAdminBillingData(): Promise<{
+  todayCostUsd: number;
+  todayTokens: { input: number; output: number; cached: number; total: number };
+} | null> {
+  const adminKey = process.env.ANTHROPIC_ADMIN_KEY;
+  if (!adminKey || !adminKey.startsWith('sk-ant-admin')) return null;
+
+  const now = new Date();
+  const todayStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+  const tomorrowStart = new Date(todayStart.getTime() + 24 * 60 * 60 * 1000);
+  const startDate = todayStart.toISOString();
+  const endDate = tomorrowStart.toISOString();
+
+  const [costReport, usageReport] = await Promise.all([
+    getCostReport(adminKey, {
+      starting_at: startDate,
+      ending_at: endDate,
+      bucket_width: '1d',
+    }),
+    getUsageReport(adminKey, {
+      starting_at: startDate,
+      ending_at: endDate,
+      bucket_width: '1d',
+    }),
+  ]);
+
+  const todayCostUsd = calculateTotalCost(costReport);
+  const todayTokens = getTokenTotals(usageReport);
+
+  return { todayCostUsd, todayTokens };
+}
+
 async function refreshAllData() {
   if (!mainWindow) return;
 
   addLog('Refreshing data...');
 
+  const adminKeyConfigured = !!process.env.ANTHROPIC_ADMIN_KEY &&
+    process.env.ANTHROPIC_ADMIN_KEY.startsWith('sk-ant-admin');
+
   try {
-    const [claudeUsage, billingInfo] = await Promise.all([
-      scrapeClaudeUsage().then(result => {
-        if (result) {
-          if (result.isAuthenticated) {
-            addLog(`Usage: ${result.bars?.length || 0} bars fetched`);
-          } else {
-            addLog('Usage: Not authenticated');
-          }
+    const claudeUsagePromise = scrapeClaudeUsage().then(result => {
+      if (result) {
+        if (result.isAuthenticated) {
+          addLog(`Usage: ${result.bars?.length || 0} bars fetched`);
         } else {
-          addLog('Usage: Skipped (in progress)');
+          addLog('Usage: Not authenticated');
         }
-        return result;
-      }).catch(err => {
-        addLog(`Usage error: ${err.message}`);
+      } else {
+        addLog('Usage: Skipped (in progress)');
+      }
+      return result;
+    }).catch(err => {
+      addLog(`Usage error: ${err.message}`);
+      return null;
+    });
+
+    let billingPromise: Promise<{
+      creditBalance: number | null;
+      currency: string;
+      lastUpdated: string;
+      admin?: {
+        todayCostUsd: number;
+        todayTokens: { input: number; output: number; cached: number; total: number };
+      };
+    } | null>;
+
+    if (adminKeyConfigured) {
+      // Use Admin API for billing data
+      billingPromise = getAdminBillingData().then(adminData => {
+        if (adminData) {
+          addLog(`API: $${adminData.todayCostUsd.toFixed(4)} today, ${formatTokenCount(adminData.todayTokens.total)} tokens`);
+          return {
+            creditBalance: adminData.todayCostUsd,
+            currency: 'USD',
+            lastUpdated: new Date().toISOString(),
+            admin: adminData,
+          };
+        }
+        addLog('API: No data returned');
         return null;
-      }),
-      scrapeBillingInfo().then(result => {
+      }).catch(err => {
+        addLog(`API error: ${err.message}`);
+        return null;
+      });
+    } else {
+      // Fall back to scraping platform.claude.com
+      billingPromise = scrapeBillingInfo().then(result => {
         if (result) {
           if (result.creditBalance !== null) {
             addLog(`Billing: $${result.creditBalance.toFixed(2)}`);
@@ -291,7 +356,12 @@ async function refreshAllData() {
       }).catch(err => {
         addLog(`Billing error: ${err.message}`);
         return null;
-      }),
+      });
+    }
+
+    const [claudeUsage, billingInfo] = await Promise.all([
+      claudeUsagePromise,
+      billingPromise,
     ]);
 
     mainWindow.webContents.send('app:data-updated', {
@@ -304,6 +374,12 @@ async function refreshAllData() {
     const message = error instanceof Error ? error.message : String(error);
     addLog(`Refresh failed: ${message}`);
   }
+}
+
+function formatTokenCount(count: number): string {
+  if (count >= 1_000_000) return `${(count / 1_000_000).toFixed(1)}M`;
+  if (count >= 1_000) return `${(count / 1_000).toFixed(1)}K`;
+  return String(count);
 }
 
 async function getApiData(): Promise<ApiData | null> {
