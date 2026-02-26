@@ -97,6 +97,7 @@ function buildUrl(endpoint: string, params: Record<string, unknown>): string {
 
 async function fetchApi<T>(adminKey: string, endpoint: string, params: Record<string, unknown>): Promise<T> {
   const url = buildUrl(endpoint, params);
+  console.log('[fetchApi]', endpoint, url);
 
   const response = await fetch(url, {
     method: 'GET',
@@ -146,24 +147,25 @@ export async function getCreditBalance(adminKey: string): Promise<CreditBalance>
 }
 
 // Utility function to calculate total cost from a cost report
+// The Admin API returns amounts in cents, so we divide by 100 to get dollars
 export function calculateTotalCost(costReport: CostReportResponse): number {
-  let total = 0;
+  let totalCents = 0;
   for (const bucket of costReport.data) {
     for (const result of bucket.results) {
-      total += parseFloat(result.amount) || 0;
+      totalCents += parseFloat(result.amount) || 0;
     }
   }
-  return total;
+  return totalCents / 100;
 }
 
-// Utility function to get cost breakdown by model
+// Utility function to get cost breakdown by model (amounts in dollars)
 export function getCostByModel(costReport: CostReportResponse): Record<string, number> {
   const byModel: Record<string, number> = {};
 
   for (const bucket of costReport.data) {
     for (const result of bucket.results) {
       const model = result.model || 'unknown';
-      byModel[model] = (byModel[model] || 0) + (parseFloat(result.amount) || 0);
+      byModel[model] = (byModel[model] || 0) + ((parseFloat(result.amount) || 0) / 100);
     }
   }
 

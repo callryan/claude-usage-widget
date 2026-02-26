@@ -263,20 +263,31 @@ async function getAdminBillingData(): Promise<{
   if (!adminKey || !adminKey.startsWith('sk-ant-admin')) return null;
 
   const now = new Date();
-  const todayStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
-  const tomorrowStart = new Date(todayStart.getTime() + 24 * 60 * 60 * 1000);
-  const startDate = todayStart.toISOString();
-  const endDate = tomorrowStart.toISOString();
+
+  // ending_at = today at midnight UTC (start of current day, which is fully elapsed up to now)
+  const endYear = now.getUTCFullYear();
+  const endMonth = String(now.getUTCMonth() + 1).padStart(2, '0');
+  const endDay = String(now.getUTCDate()).padStart(2, '0');
+  const endingAt = `${endYear}-${endMonth}-${endDay}T00:00:00Z`;
+
+  // starting_at = 7 days ago at midnight UTC
+  const sevenDaysAgo = new Date(Date.UTC(endYear, now.getUTCMonth(), now.getUTCDate() - 7));
+  const startYear = sevenDaysAgo.getUTCFullYear();
+  const startMonth = String(sevenDaysAgo.getUTCMonth() + 1).padStart(2, '0');
+  const startDay = String(sevenDaysAgo.getUTCDate()).padStart(2, '0');
+  const startDate = `${startYear}-${startMonth}-${startDay}T00:00:00Z`;
+
+  console.log('[getAdminBillingData] startDate:', startDate, 'ending_at:', endingAt);
 
   const [costReport, usageReport] = await Promise.all([
     getCostReport(adminKey, {
       starting_at: startDate,
-      ending_at: endDate,
+      ending_at: endingAt,
       bucket_width: '1d',
     }),
     getUsageReport(adminKey, {
       starting_at: startDate,
-      ending_at: endDate,
+      ending_at: endingAt,
       bucket_width: '1d',
     }),
   ]);
@@ -326,7 +337,7 @@ async function refreshAllData() {
       // Use Admin API for billing data
       billingPromise = getAdminBillingData().then(adminData => {
         if (adminData) {
-          addLog(`API: $${adminData.todayCostUsd.toFixed(4)} today, ${formatTokenCount(adminData.todayTokens.total)} tokens`);
+          addLog(`API: $${adminData.todayCostUsd.toFixed(4)} last 7d, ${formatTokenCount(adminData.todayTokens.total)} tokens`);
           return {
             creditBalance: adminData.todayCostUsd,
             currency: 'USD',

@@ -15,6 +15,15 @@ export interface BillingInfo {
   creditBalance: number | null;
   currency: string;
   lastUpdated: string;
+  admin?: {
+    todayCostUsd: number;
+    todayTokens: {
+      input: number;
+      output: number;
+      cached: number;
+      total: number;
+    };
+  };
 }
 
 export interface RefreshData {
